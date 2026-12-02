@@ -14,7 +14,7 @@ using namespace race::wire;
 using State = MotorTrial::State;
 
 void framing() {
-  // Independent CRC-16/CCITT-FALSE check vector for a STOP frame, session 0x12345678, seq 0.
+
   const Frame original{Kind::Stop, Role::Node, 0x12345678, 0, 0, {}};
   const uint8_t expected[] = {0, 3, 4, 4, 5, 0x78, 0x56, 0x34, 0x12, 1, 1, 3, 0x7d, 0x49, 0};
   uint8_t encoded[kMaxFrame];
@@ -49,7 +49,7 @@ struct Line {
 
   static bool send(void* context, const uint8_t* data, size_t n) {
     auto& line = *static_cast<Line*>(context);
-    if (line.cut) return true;  // UART can transmit even with its wire removed
+    if (line.cut) return true;
     Decoder parser;
     Frame frame{};
     assert(n >= 2);
@@ -68,6 +68,8 @@ struct Pair {
   unsigned tests = 0, stops = 0;
   unsigned ledUpdates = 0;
   uint8_t ledMask = 0, reportedLedMask = config::kLedSweepActive;
+  PlayerPanel panel;
+  unsigned panelUpdates = 0;
 
   Pair() { node.begin(0x12345678); nano.begin(0xaabbccdd); }
 
@@ -84,6 +86,7 @@ struct Pair {
         ledMask = frame.data[0];
       }
       if (frame.kind == Kind::Status) reportedLedMask = frame.data[6];
+      if (frame.kind == Kind::PlayerPanel && panel.decode(frame.data)) ++panelUpdates;
     }
   }
 
@@ -96,6 +99,24 @@ struct Pair {
     }
   }
 };
+
+void playerPanelPackets() {
+  Pair pair;
+  pair.run(0, 250);
+  const uint8_t body[] = {uint8_t(PanelMode::Debug), 9, 0, 0, 0};
+  assert(pair.node.send(Kind::PlayerPanel, body, sizeof(body)));
+  pair.run(250, 300);
+  assert(pair.panelUpdates == 1 && pair.panel.mode == PanelMode::Debug && pair.panel.buttons == 9);
+  const uint8_t released[] = {uint8_t(PanelMode::Play), 0, 4, 25, 0};
+  assert(pair.node.send(Kind::PlayerPanel, released, sizeof(released)));
+  pair.run(300, 350);
+  assert(pair.panelUpdates == 2 && pair.panel.buttons == 0 && pair.panel.cue == 4 && pair.panel.progress == 25);
+  const uint8_t invalid[] = {uint8_t(PanelMode::Play), 16, 4, 25, 0};
+  assert(pair.node.send(Kind::PlayerPanel, invalid, sizeof(invalid)));
+  assert(pair.nano.send(Kind::PlayerPanel, body, sizeof(body)));
+  pair.run(350, 400);
+  assert(pair.panelUpdates == 2 && pair.panel.buttons == 0);
+}
 
 void ledStatePackets() {
   Pair pair;
@@ -140,16 +161,16 @@ void physicalButtonPairing() {
   const ButtonMapping blank;
   assert(!blank.valid() && blank.ledMask(0, 0x0f) == 0 && blank.ledMask(1, 0x0f) == 0);
   pairing.start();
-  assert(pairing.update(1, true) == Event::None);  // held before the first prompt
+  assert(pairing.update(1, true) == Event::None);
   assert(pairing.update(0, true) == Event::None && pairing.step() == 0);
   assert(pairing.update(0x10, true) == Event::WrongPlayer);
   assert(pairing.update(0, true) == Event::None);
   assert(pairing.update(3, true) == Event::Multiple);
-  assert(pairing.update(1, true) == Event::None);  // both must release before retrying
+  assert(pairing.update(1, true) == Event::None);
   assert(pairing.update(0, true) == Event::None && pairing.step() == 0);
 
   assert(pairing.update(4, true) == Event::None);
-  assert(pairing.update(5, true) == Event::Multiple);  // a second press before release
+  assert(pairing.update(5, true) == Event::Multiple);
   assert(pairing.update(0, true) == Event::None && pairing.step() == 0);
 
   const uint8_t sequence[] = {2, 0, 3, 1, 3, 1, 2, 0};
@@ -163,7 +184,7 @@ void physicalButtonPairing() {
     if (step == 4) {
       assert(pairing.update(0, true) == Event::None);
       assert(pairing.update(button, true) == Event::None);
-      assert(pairing.update(button, false) == Event::None);  // Nano stopped reporting the chosen LED
+      assert(pairing.update(button, false) == Event::None);
       assert(pairing.update(button, true) == Event::None);
       assert(pairing.update(0, true) == Event::None && pairing.step() == 4);
     }
@@ -175,8 +196,8 @@ void physicalButtonPairing() {
   }
   assert(!pairing.active() && pairing.draft().valid());
   const auto mapping = pairing.draft();
-  assert(mapping.ledMask(0, 0x05) == 0x03);  // P1 inputs 1 and 3 select LEDs 2 and 1
-  assert(mapping.ledMask(1, 0x09) == 0x09);  // P2 inputs 1 and 4 select LEDs 4 and 1
+  assert(mapping.ledMask(0, 0x05) == 0x03);
+  assert(mapping.ledMask(1, 0x09) == 0x09);
   assert(mapping.ledMask(1, 0) == 0);
 
   auto corrupt = mapping;
@@ -215,16 +236,16 @@ void linkHeartbeat() {
     Frame got{};
     for (size_t i = 0; i < n; ++i) pair.nano.receive(bytes[i], now, got);
   };
-  feed(1100);  // changed boot session must invalidate the old heartbeat round trip
+  feed(1100);
   assert(pair.nano.peerSession() == ping.session && !pair.nano.online(1100) && pair.nano.heardPeer());
   pair.toNode.queue.clear();
   ping.seq = 0;
   feed(1101);
-  assert(!pair.toNode.queue.empty());  // acknowledged sequence wrap
+  assert(!pair.toNode.queue.empty());
   pair.toNode.queue.clear();
   ping.seq = 65535;
   feed(1102);
-  assert(pair.toNode.queue.empty());  // discarded old sequence
+  assert(pair.toNode.queue.empty());
 }
 
 void loopbackRejection() {
@@ -257,7 +278,7 @@ void reliableCommands() {
   assert(pair.node.request(Kind::Test, 200));
   pair.run(200, 285);
   assert(pair.tests == 0);
-  // Drop the next transmission's ACK but leave the heartbeat channel usable.
+
   pair.toNode.dropNext = Kind::Ack;
   pair.run(290, 375);
   assert(pair.tests == 1);
@@ -278,7 +299,7 @@ void reliableCommands() {
   assert(pair.node.takeReceipt(got) && got.kind == Kind::Test && !got.acked);
   pair.toNano.cut = false;
   pair.run(850, 1100, false);
-  assert(pair.tests == 1);  // no application after the retry window expires
+  assert(pair.tests == 1);
 }
 
 void buttonEvidence() {
@@ -287,9 +308,9 @@ void buttonEvidence() {
   button.reset(true, 0);
   assert(!button.passed());
   assert(!button.update(false, 1));
-  assert(button.update(false, 1 + d) && !button.passed());  // released boot-held button
+  assert(button.update(false, 1 + d) && !button.passed());
   assert(!button.update(true, 100));
-  assert(!button.update(false, 102));  // bounce
+  assert(!button.update(false, 102));
   assert(!button.update(false, 102 + d));
   assert(!button.update(true, UINT32_MAX - 8));
   assert(button.update(true, UINT32_MAX - 8 + uint32_t(d)) && button.pressed() && !button.passed());
@@ -381,20 +402,20 @@ void motorPreconditions() {
 
   Rig rig;
   assert(rig.trial.prepare(1000, 0, false, kToken, true));
-  assert(rig.trial.prepare(kNow, 0, false, kToken, true));  // no baseline
+  assert(rig.trial.prepare(kNow, 0, false, kToken, true));
   rig.baseline(kNow, 0, 101);
-  assert(rig.trial.prepare(kNow, 0, false, kToken, true));  // at boundary
+  assert(rig.trial.prepare(kNow, 0, false, kToken, true));
   rig.range(kNow - 20, 0, 310);
   rig.range(kNow, 0, 310);
-  assert(rig.trial.prepare(kNow, 0, false, kToken, true));  // too close in time
+  assert(rig.trial.prepare(kNow, 0, false, kToken, true));
   rig.baseline(kNow);
   assert(rig.trial.prepare(kNow, 0, false, kToken, false));
   assert(!rig.trial.prepare(kNow, 0, false, kToken, true) && !rig.bridge.active);
   assert(rig.trial.confirm(kNow, kToken ^ 1, true));
-  assert(rig.trial.confirm(kNow, kToken, true));  // wrong code consumed the request
+  assert(rig.trial.confirm(kNow, kToken, true));
   assert(!rig.trial.prepare(kNow, 0, false, kToken, true));
   rig.baseline(kNow + config::kConfirmMs);
-  assert(rig.trial.confirm(kNow + config::kConfirmMs, kToken, true));  // expired despite fresh range
+  assert(rig.trial.confirm(kNow + config::kConfirmMs, kToken, true));
   assert(rig.bridge.starts == 0);
 }
 
@@ -404,7 +425,7 @@ void motorEvidenceAndCooldown() {
   for (uint8_t motor = 0; motor < 2; ++motor) {
     for (bool reverse : {false, true}) {
       rig.start(now, motor, reverse);
-      assert(rig.trial.confirm(now, kToken, true));  // never fire twice
+      assert(rig.trial.confirm(now, kToken, true));
       assert(!rig.trial.recordObservation(now, true));
       rig.trial.tick(now + config::kMotorBurstMs - 1, true);
       assert(rig.bridge.active);
@@ -412,9 +433,9 @@ void motorEvidenceAndCooldown() {
       rig.trial.tick(off, true);
       assert(rig.trial.state() == State::Verify && !rig.bridge.active);
       const uint16_t moved = reverse ? 270 : 330;
-      rig.range(off + 1, motor, moved);  // still settling; not evidence
+      rig.range(off + 1, motor, moved);
       rig.range(off + 100, motor, moved);
-      rig.range(off + 101, motor, moved);  // two buffered reports too close together
+      rig.range(off + 101, motor, moved);
       assert(rig.trial.state() == State::Verify);
       rig.range(off + 260, motor, moved);
       assert(rig.trial.state() == State::Observe && rig.trial.direction(motor, reverse) == Verdict::Manual);
@@ -422,11 +443,28 @@ void motorEvidenceAndCooldown() {
       assert(rig.trial.direction(motor, reverse) == Verdict::Pass);
       assert(rig.trial.verdict(motor) == (reverse ? Verdict::Pass : Verdict::Manual));
       rig.baseline(off + 400, motor ^ 1);
-      assert(rig.trial.prepare(off + 400, motor ^ 1, false, kToken, true));  // shared cooldown
+      assert(rig.trial.prepare(off + 400, motor ^ 1, false, kToken, true));
       now = off + config::kMinMotorOffMs;
     }
   }
   assert(rig.bridge.starts == 4 && !rig.bridge.active);
+}
+
+void gameBurstEvidence() {
+  for (int8_t expected : {-1, 0, 1}) {
+    Rig rig;
+    rig.start(kNow, 1);
+    assert(!rig.trial.finishGameBurst(expected));
+    const uint32_t off = kNow + config::kMotorBurstMs;
+    rig.trial.tick(off, true);
+    rig.range(off + 100, 1, 330);
+    assert(!rig.trial.finishGameBurst(expected));
+    rig.range(off + 260, 1, 330);
+    assert(rig.trial.finishGameBurst(expected) == (expected >= 0));
+    assert(rig.trial.state() == (expected >= 0 ? State::Idle : State::Fault));
+    assert(!rig.bridge.active && rig.bridge.starts == 1);
+    assert(rig.trial.direction(1, false) == (expected >= 0 ? Verdict::Manual : Verdict::Fail));
+  }
 }
 
 void motorFailures() {
@@ -441,7 +479,7 @@ void motorFailures() {
       rig.start();
       if (condition == 0) rig.trial.sample(kNow + 10, 0, {RangeState::Timeout});
       if (condition == 1) rig.range(kNow + 10, 0, 601);
-      if (condition == 2) rig.trial.tick(kNow + 10, false);  // lost link/console/permission
+      if (condition == 2) rig.trial.tick(kNow + 10, false);
       if (condition == 3) rig.trial.stop(kNow + 10, "STOP");
       if (condition == 4) rig.trial.tick(kNow + config::kMaxMotorOnMs + 1, true);
       if (condition == 5) {
@@ -461,7 +499,7 @@ void motorFailures() {
       assert(rig.trial.prepare(now, 1, true, kToken, true));
       assert(rig.trial.confirm(now, kToken, true));
     }
-    assert(rig.bridge.starts == 1);  // never retries/reverses/moves other bridge on failure
+    assert(rig.bridge.starts == 1);
     assert(rig.trial.clearFault() && rig.trial.verdict(0) == Verdict::Fail && !rig.bridge.active);
   }
 
@@ -482,12 +520,13 @@ void motorFailures() {
   assert(wrongDirection.trial.recordObservation(off + 261, false));
   assert(wrongDirection.trial.state() == State::Fault && wrongDirection.trial.verdict(0) == Verdict::Fail);
 }
-}  // namespace
+}
 
 int main() {
   const struct Test { const char* name; void (*run)(); } tests[] = {
       {"framing, CRC and resynchronization", framing},
       {"bidirectional heartbeat, sequence wrap and peer reboot", linkHeartbeat},
+      {"P2 OLED panel updates, release and invalid packets", playerPanelPackets},
       {"P2 LED updates, applied-state report and role validation", ledStatePackets},
       {"interactive pairing with arbitrary order and release guards", physicalButtonPairing},
       {"self-echo and wrong-role heartbeat rejection", loopbackRejection},
@@ -497,6 +536,7 @@ int main() {
       {"sonar conversion, result schema and timeout", sonarResults},
       {"motor lockout, fresh baseline and one-shot confirmation", motorPreconditions},
       {"four motor directions, manual evidence and shared cooldown", motorEvidenceAndCooldown},
+      {"game burst direction validation and fault latch", gameBurstEvidence},
       {"motor faults shut off outputs and never retry", motorFailures},
   };
   for (const auto& test : tests) {

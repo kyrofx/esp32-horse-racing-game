@@ -34,4 +34,4 @@ class ButtonPairing {
   bool armed_ = false;
 };
 
-}  // namespace race
+}

@@ -7,7 +7,27 @@
 
 namespace race {
 namespace wire {
-enum class Kind : uint8_t { Ping = 1, Ack, Test, Stop, SampleRequest, Sample, Status, LedState, P1Button, ButtonArm };
+enum class Kind : uint8_t { Ping = 1, Ack, Test, Stop, SampleRequest, Sample, Status, LedState, P1Button, ButtonArm, GameBurst, GameResult, PlayerPanel };
+enum class PanelMode : uint8_t { Menu, Play, Debug, Setup, Track, Jog, Misc, Motor, Test };
+
+struct PlayerPanel {
+  static constexpr uint8_t kSize = 5;
+  PanelMode mode = PanelMode::Menu;
+  uint8_t buttons = 0, cue = 0, progress = 0, winner = 0;
+
+  bool decode(const uint8_t* data) {
+    if (data[0] > uint8_t(PanelMode::Test) || data[1] > config::kLedMask ||
+        data[2] > 4 || data[3] > 100 || data[4] > 2) return false;
+    mode = PanelMode(data[0]);
+    buttons = data[1];
+    cue = data[2];
+    progress = data[3];
+    winner = data[4];
+    return true;
+  }
+};
+
+enum class GameResult : uint8_t { Refused, Moved, Fault };
 enum class Role : uint8_t { Node, Nano };
 constexpr uint8_t kVersion = 4;
 constexpr size_t kStatusSize = 8;
@@ -15,7 +35,7 @@ constexpr size_t kMaxPayload = kStatusSize;
 constexpr size_t kHeader = 10;
 constexpr size_t kMaxRaw = kHeader + kMaxPayload + 2;
 constexpr size_t kMaxEncoded = kMaxRaw + 1;
-constexpr size_t kMaxFrame = kMaxEncoded + 2;  // zero delimiters at both ends
+constexpr size_t kMaxFrame = kMaxEncoded + 2;
 
 struct Frame {
   Kind kind;
@@ -42,7 +62,6 @@ class Decoder {
   bool inFrame_ = false, discard_ = false;
 };
 
-// Used by firmware with a nonblocking UART writer and by the host tests with two queues.
 class Link {
  public:
   using Send = bool (*)(void*, const uint8_t*, size_t);
@@ -54,7 +73,7 @@ class Link {
   void tick(uint32_t now, bool permit = false);
 
   bool send(Kind kind, const uint8_t* data, uint8_t len, uint16_t* sequence = nullptr);
-  bool request(Kind kind, uint32_t now);  // reliable Node -> Nano Test / Stop
+  bool request(Kind kind, uint32_t now);
   void acknowledge(const Frame& applied);
   bool takeReceipt(Receipt& out);
 
@@ -99,5 +118,5 @@ class Link {
 
 void packSample(const RangeSample& sample, uint8_t (&out)[7], uint16_t request = 0);
 bool unpackSample(const Frame& frame, RangeSample& out);
-}  // namespace wire
-}  // namespace race
+}
+}

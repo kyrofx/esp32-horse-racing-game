@@ -32,6 +32,7 @@ class MotorTrial {
   void invalidateSamples();
   void tick(uint32_t now, bool permitted);
   void stop(uint32_t now, const char* reason);
+  bool finishGameBurst(int8_t expectedSign);
   bool recordObservation(uint32_t now, bool ok);
   bool clearFault();
 
@@ -63,4 +64,4 @@ class MotorTrial {
   Reading latest_[2]{}, previous_[2]{};
   Verdict results_[2][2]{};
 };
-}  // namespace race
+}

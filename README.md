@@ -1,6 +1,6 @@
 # ESP32 horse racing: Test Mode
 
-`nodemcu/` and `nano/` are separate PlatformIO projects. Both use `shared/` for the Arduino C++ diagnostics, UART protocol, and motor interlocks. This milestone stops at hardware bring-up; there are no calibration or race commands. The default build refuses every powered motor trial.
+`nodemcu/` and `nano/` are separate PlatformIO projects. Both use `shared/` for the Arduino C++ diagnostics, UART protocol, and motor interlocks. The standalone menu includes racing, track calibration and hardware diagnostics. Sensor-validated motor trials require explicit bench configuration.
 
 ## Wire the controllers
 
@@ -58,13 +58,32 @@ pio device list
    pio device monitor -d nano -p NANO_PORT
    ```
 
+## Use the controls without a laptop
+
+Power each board through its existing USB connector from a regulated 5 V USB supply or power bank. The boards still need the crossed UART wires and common ground. The motor has its own supply and shares signal ground with the Nano.
+
+The P1 OLED opens the main menu. The P2 OLED follows the selected mode and shows the live P2 button numbers. Tap and release a numbered P2 button to select. Hold P2 button 4 for a second to return to the main menu and stop motion. Before pairing, menu controls use P2 GPIO order.
+
+| P2 button | Mode |
+| --- | --- |
+| 1 | **Play** shows both horses and each player's target button. Put both horses at their saved starts and tap P2 button 1 to start. Press the button for the lit LED to earn one short forward burst. The first horse to reach its finish wins. Tap and release P2 button 4 when it is the target to distinguish it from the hold-to-exit gesture. |
+| 2 | **Debug** shows live button numbers, both distance readings or sensor errors, UART health, and motor faults. |
+| 3 | **Set** opens button numbers (1), LED assignments (2), track capture (3), and jog (4). |
+| 4 | **Misc** opens the OLED and LED test (1) or the existing P1 PWM bench test (2). |
+
+**Set → Track.** Place the horse at the desired position and wait for a stable reading. Tap P2 button 1 for P1 start, 2 for P1 finish, 3 for P2 start, and 4 for P2 finish. Captures save immediately. Each lane needs 40 mm or more between its endpoints. Leave enough travel past the finish for one burst and coasting.
+
+**Set → Jog.** Select lane 1 or 2 with the corresponding P2 button. Tap P1 button 1 to jog forward or P1 button 2 to jog backward. The first tap grants motion permission and displays `PRESS AGAIN TO JOG`. A fresh tap requests one sensor-checked burst. Jog is optional when you can place the horse by hand.
+
+Play and Jog share the sensor-validated enable-pin motor path below. They need a configured Nano motor setup and live distance readings. One motor moves at a time with a shared off interval. A sensor fault, loss of the live link, or movement away from the finish aborts the race. Return the horses to their starts before racing again.
+
 ## Run the unpowered diagnostics
 
 1. Send `status` to each board. Both should report `UART heartbeat: PASS` within a second of connecting. A board must receive the peer’s ping and an ACK for its own ping. With motor power disconnected, unplug either UART signal temporarily and check for `FAIL` on both monitors. Restore it and check that both return to `PASS`.
 2. Send `test` on NodeMCU. It starts the P1 test and requests the P2 test over UART. `Nano TEST PASS: acknowledged` means the Nano accepted the request. If the boards aren’t linked yet, `test` on the Nano starts its local OLED and LED routines independently.
 3. Each OLED should show `P1 TEST` or `P2 TEST`, a border and bottom bars. On **its own console**, enter `oled ok` if the pattern is correct, or `oled fail` if it is blank or wrong after a successful I²C check. If the I²C check fails, examine power, address, pull-ups and SDA/SCL before retesting.
 4. Watch LEDs 1–4 light in order with the others off. On the corresponding board, enter `led 1 ok`, `led 2 ok`, `led 3 ok`, `led 4 ok` for the steps you saw, or `led N fail` for a wrong step. The test waits for these observations before reporting a passing bank.
-5. When the LED sequence finishes, send `pair` on the NodeMCU. For each lit LED, press and release the button you want to assign to it. Pairing goes through all four P1 LEDs and then all four P2 LEDs. The next LED lights as soon as the current choice is accepted. Use each button once within its player group. `pair status` repeats the current step and shows the GPIO assignments once saved. `pair cancel` discards the current choices and restores the previous mapping.
+5. Send `pair` on the NodeMCU to assign button numbers. The P1 OLED and Serial prompt for P1 buttons 1–4 and then P2 buttons 1–4. Press and release the physical button you want for each number. Use each button once per player. The LEDs stay off during setup. `pair status` repeats the current prompt or shows saved GPIO assignments. `pair cancel` restores the previous assignments.
 6. Put a flat target within range of each sonar. Move one target at a time and verify the corresponding distance changes. NodeMCU streams both sensors once a second after `test`; Nano streams its local sensor. `stream on` / `stream off` control console output, and `status` prints the latest values and counts at any time. The Node schedules alternating pings to reduce crosstalk. Nano sonar requires the live Node link.
 
 | Report | Meaning |
@@ -81,11 +100,11 @@ pio device list
 
 `range`, `timeout`, and `error` are cumulative sample counts since boot (since the peer session changed for remote readings). A valid current sample does not erase earlier errors. `test` restarts the LED/OLED checks and resets NodeMCU button evidence. Record `status` from both monitors if you need to keep results across resets.
 
-The NodeMCU saves the mapping after the eighth accepted choice. After pairing, hold a button to light its assigned LED and release it to turn the LED off. Check the physical LEDs in the order you chose. `status` shows the observed press and release positions for each player, with `-` for a button that still needs a check.
+The NodeMCU saves the mapping after the eighth accepted choice. Use `led pair` on the NodeMCU to assign LEDs separately. One LED stays on until you press and release its desired button. Assign each numbered button once per player. `led pair status` shows the saved LED-to-button order, and `led pair cancel` keeps the last saved order. Until changed, each button lights the LED with the same number. Check the physical LEDs in the order you chose. `status` shows the observed press and release positions for each player, with `-` for a button that still needs a check.
 
 ## Prepare powered motor tests
 
-**With ENA/ENB jumpered HIGH, this firmware will not test powered motors.** The supplied IN1–IN4 wiring selects direction; the firmware does not implement input PWM. Input PWM would require a deliberate switching strategy and a safe disable path. This build applies a finite pulse train to each **enable** so it can remove drive independently of the direction inputs. Per the [L298 datasheet](https://www.st.com/resource/en/datasheet/l298.pdf), enable LOW allows coasting; direction inputs equal with enable HIGH invoke fast braking.
+**Sensor-validated motor trials require wired enable pins.** The trial applies a finite pulse train to each enable so it can remove drive independently of the direction inputs. The separate P1 bench mode below uses input PWM with the enable jumpers fitted. Per the [L298 datasheet](https://www.st.com/resource/en/datasheet/l298.pdf), enable LOW allows coasting; direction inputs equal with enable HIGH invoke fast braking.
 
 Before changing the factory-locked `kBench` values:
 
@@ -118,4 +137,4 @@ The UART wire format is `00 COBS(version | type | sender role | boot session | s
 
 ### P1 button bench mode with ENA/ENB jumpers
 
-With both enables jumpered HIGH and the motor secured for a sensorless bench test, enter `button arm` on either board while the button paired to P1 LED 1 is released. The four paired P1 buttons drive motor 1 forward through D6 at 25%, 50%, 75%, and 100% input PWM in LED order. The P1 OLED lists each button, its GPIO (G), and duty. RUNNING means the Nano reported active drive. Multiple buttons stop drive until all are released. Connect a dedicated Nano GND to driver GND with power disconnected. Release stops the drive, with a one-second hardware cap and 1.5 seconds off before another press. Holding the button cannot restart it. The Nano boots disarmed. STOP, diagnostics, pairing, or loss of button updates disarm this mode. The standard sensor-validated motor trials have separate enable-pin wiring requirements.
+With both enables jumpered HIGH and the motor secured for a sensorless bench test, enter `button arm` on either board while all P1 buttons are released and the NodeMCU shows the motor screen. The four paired P1 buttons drive motor 1 forward through D6 at 25%, 50%, 75%, and 100% input PWM in button-number order. The P1 OLED lists each button, its GPIO (G), and duty. RUNNING means the Nano reported active drive. Multiple buttons stop drive until all are released. Connect a dedicated Nano GND to driver GND with power disconnected. Release stops the drive, with a one-second hardware cap and 1.5 seconds off before another press. Holding the button cannot restart it. The Nano boots disarmed. STOP, diagnostics, pairing, or loss of button updates disarm this mode. The standard sensor-validated motor trials have separate enable-pin wiring requirements.

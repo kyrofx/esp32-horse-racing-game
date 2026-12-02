@@ -85,4 +85,4 @@ ButtonPairing::Event ButtonPairing::update(uint8_t pressed, bool targetReady) {
   return Event::None;
 }
 
-}  // namespace race
+}

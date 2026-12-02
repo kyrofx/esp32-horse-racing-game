@@ -19,6 +19,7 @@ constexpr uint16_t kButtonDebounceMs = 25;
 constexpr uint16_t kLedUpdateMs = 80;
 constexpr uint8_t kLedMask = 0x0f;
 constexpr uint8_t kLedSweepActive = 0xff;
+constexpr uint16_t kMenuHoldMs = 1000;
 constexpr uint16_t kLedStepMs = 800;
 constexpr uint32_t kI2cHz = 100000;
 constexpr uint16_t kI2cTimeoutMs = 8;
@@ -27,19 +28,21 @@ constexpr uint8_t kTriggerUs = 12;
 constexpr uint32_t kEchoTimeoutUs = 30000;
 constexpr uint16_t kSonarMinMm = 20;
 constexpr uint16_t kSonarMaxMm = 4000;
-constexpr uint16_t kSonarSlotMs = 80;  // P1 then P2, one trigger per slot
+constexpr uint16_t kSonarSlotMs = 80;
 constexpr uint16_t kSonarQuietMs = 65;
 constexpr uint16_t kRemoteShotTimeoutMs = 150;
 constexpr uint16_t kSampleFreshMs = 240;
 
-constexpr uint16_t kPwmPeriodUs = 4000;  // 250 Hz, 1 us hardware ticks
+constexpr uint16_t kPwmPeriodUs = 4000;
 constexpr uint8_t kMotorDutyPercent = 20;
 constexpr uint16_t kMotorBurstMs = 120;
 constexpr uint8_t kMaxDutyPercent = 25;
 constexpr uint16_t kMaxMotorOnMs = 160;
-constexpr uint16_t kMinMotorOffMs = 1500;  // shared by both bridges
+constexpr uint16_t kMinMotorOffMs = 1500;
+constexpr uint16_t kRaceReplyMs = 1300;
+constexpr uint16_t kRaceStartToleranceMm = 20;
 constexpr uint8_t kButtonDuty[] = {25, 50, 75, 100};
-// 0 inhibits, 1 releases, 2..5 select a button, 6 blocks overlapping presses.
+
 inline uint8_t buttonDriveState(uint8_t mask) {
   switch (mask) {
     case 0: return 1;
@@ -65,9 +68,8 @@ static_assert(2 * kSonarSlotMs < kSampleFreshMs, "Allow one full round of sonar 
 static_assert(kMotorDutyPercent > 0 && kMotorDutyPercent <= kMaxDutyPercent, "Invalid test duty");
 static_assert(kMotorBurstMs > 0 && kMotorBurstMs <= kMaxMotorOnMs, "Invalid test burst length");
 static_assert(kMotorBurstMs * 1000UL % kPwmPeriodUs == 0, "Use a whole number of PWM periods");
-}  // namespace config
+}
 
-// Unsigned subtraction handles the millis()/micros() wrap.
 inline uint32_t elapsed(uint32_t now, uint32_t then) { return now - then; }
 
 enum class Verdict : uint8_t { Manual, Pass, Fail };
@@ -89,9 +91,9 @@ struct RangeSample {
 };
 
 inline RangeSample measureEcho(uint16_t widthUs) {
-  const uint16_t mm = (uint32_t(widthUs) * 343 + 1000) / 2000;  // about 343 m/s
+  const uint16_t mm = (uint32_t(widthUs) * 343 + 1000) / 2000;
   const RangeState state = mm >= config::kSonarMinMm && mm <= config::kSonarMaxMm
                                ? RangeState::Valid : RangeState::OutOfRange;
   return {state, mm, widthUs};
 }
-}  // namespace race
+}

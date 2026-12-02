@@ -25,14 +25,15 @@ uint8_t glyph(char c, uint8_t col) {
     case 'S': return s[col];
     default: break;
   }
-  static constexpr char extra[] = "03456789%ADGIKLMNORUWY";
+  static constexpr char extra[] = "03456789%ABCDFGHIKLMNORUVWXY-";
   static const uint8_t font[][5] = {
     {62,81,73,69,62},{33,65,69,75,49},{24,20,18,127,16},{39,69,69,69,57},
-    {60,74,73,73,48},{1,113,9,5,3},{54,73,73,73,54},{6,73,73,41,30},
-    {99,19,8,100,99},{126,17,17,17,126},{127,65,65,34,28},{62,65,73,73,122},
-    {0,65,127,65,0},{127,8,20,34,65},{127,64,64,64,64},{127,2,12,2,127},
-    {127,4,8,16,127},{62,65,65,65,62},{127,9,25,41,70},{63,64,64,64,63},
-    {63,64,56,64,63},{7,8,112,8,7}
+    {60,74,73,73,48},{1,113,9,5,3},{54,73,73,73,54},{6,73,73,41,30},{99,19,8,100,99},
+    {126,17,17,17,126},{127,73,73,73,54},{62,65,65,65,34},{127,65,65,34,28},
+    {127,9,9,9,1},{62,65,73,73,122},{127,8,8,8,127},{0,65,127,65,0},
+    {127,8,20,34,65},{127,64,64,64,64},{127,2,12,2,127},{127,4,8,16,127},
+    {62,65,65,65,62},{127,9,25,41,70},{63,64,64,64,63},{31,32,64,32,31},
+    {63,64,56,64,63},{99,20,8,20,99},{7,8,112,8,7},{8,8,8,8,8}
   };
   static_assert(sizeof(extra) - 1 == sizeof(font)/sizeof(font[0]), "missing glyph");
   for (size_t i = 0; i < sizeof(extra)-1; ++i) {
@@ -56,7 +57,7 @@ uint8_t pattern(uint16_t offset) {
   for (uint8_t bit = 0; bit < 7; ++bit) if (dots & (1u << bit)) doubled |= 3u << (2 * bit);
   return uint8_t(doubled >> (8 * (page - kTitlePage)));
 }
-}  // namespace
+}
 
 void Console::begin() {
 #if defined(ARDUINO_NANO_ESP32)
@@ -102,7 +103,7 @@ bool Console::read(Command& out) {
         if (inputSize_ < sizeof(line_) - 1) line_[inputSize_++] = char(c);
         else overlong_ = true;
       } else {
-        // Reject malformed commands rather than ignoring bytes inside a confirmation token.
+
         overlong_ = true;
       }
     }
@@ -239,7 +240,7 @@ void OledTest::tick(Console& out) {
   }
 }
 
-void OledTest::motorScreen(const char (&rows)[4][22], Console& out) {
+void OledTest::drawStatus(const char (&rows)[4][22], Console& out) {
   if (busy() || bus_ != Verdict::Pass) return;
   drawable_ = false;
   constexpr uint8_t pages = board::kOledHeight / 8;
@@ -399,4 +400,4 @@ void Diagnostics::linkStatus(const wire::Link& link, uint32_t now) {
               label(link.online(now) ? Verdict::Pass : Verdict::Fail), (unsigned long)link.errors(),
               (unsigned long)link.selfEchoes(), (unsigned long)link.wrongRoleFrames());
 }
-}  // namespace race
+}

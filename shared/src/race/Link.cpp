@@ -15,7 +15,7 @@ void put32(uint8_t* out, uint32_t value) {
 }
 
 uint16_t crc16(const uint8_t* data, size_t length) {
-  uint16_t crc = 0xffff;  // CRC-16/CCITT-FALSE
+  uint16_t crc = 0xffff;
   for (size_t i = 0; i < length; ++i) {
     crc ^= uint16_t(data[i]) << 8;
     for (uint8_t bit = 0; bit < 8; ++bit) {
@@ -28,6 +28,8 @@ uint16_t crc16(const uint8_t* data, size_t length) {
 uint8_t payloadSize(Kind kind) {
   switch (kind) {
     case Kind::Ping: case Kind::LedState: case Kind::P1Button: return 1;
+    case Kind::GameBurst: case Kind::GameResult: return 3;
+    case Kind::PlayerPanel: return PlayerPanel::kSize;
     case Kind::Ack: return 7;
     case Kind::Test: case Kind::Stop: case Kind::SampleRequest: case Kind::ButtonArm: return 0;
     case Kind::Sample: return 7;
@@ -41,7 +43,6 @@ bool newer(uint16_t candidate, uint16_t ref) {
   return diff != 0 && diff < 0x8000;
 }
 
-// The largest raw packet is <254 bytes, so COBS never needs a 0xff run.
 bool decode(const uint8_t* in, size_t size, Frame& out) {
   uint8_t raw[kMaxRaw];
   size_t r = 0, w = 0;
@@ -63,7 +64,7 @@ bool decode(const uint8_t* in, size_t size, Frame& out) {
   memcpy(out.data, raw + kHeader, out.len);
   return true;
 }
-}  // namespace
+}
 
 void put16(uint8_t* out, uint16_t value) {
   out[0] = uint8_t(value);
@@ -131,14 +132,14 @@ bool Decoder::push(uint8_t byte, uint32_t now, Frame& out) {
 bool Link::peerMaySend(Kind kind) const {
   if (kind == Kind::Ping || kind == Kind::Ack || kind == Kind::Sample) return true;
   if (role_ == Role::Nano) {
-    return kind == Kind::Test || kind == Kind::Stop || kind == Kind::SampleRequest || kind == Kind::LedState || kind == Kind::P1Button || kind == Kind::ButtonArm;
+    return kind == Kind::Test || kind == Kind::Stop || kind == Kind::SampleRequest || kind == Kind::LedState || kind == Kind::P1Button || kind == Kind::ButtonArm || kind == Kind::GameBurst || kind == Kind::PlayerPanel;
   }
-  return kind == Kind::Status;
+  return kind == Kind::Status || kind == Kind::GameResult;
 }
 
 bool Link::receive(uint8_t byte, uint32_t now, Frame& out) {
   if (!decoder_.push(byte, now, out)) return false;
-  // A short between TX and RX can otherwise answer our own pings and produce a false PASS.
+
   if (out.session == session_) { ++selfEchoes_; return false; }
   if (out.source == role_) { ++wrongRoleFrames_; return false; }
   if (!peerMaySend(out.kind)) return false;
@@ -157,7 +158,7 @@ bool Link::receive(uint8_t byte, uint32_t now, Frame& out) {
     return false;
   }
   if (out.kind == Kind::Ping && heardPing_ && elapsed(now, pingRxAt_) >= config::kLinkTimeoutMs) {
-    // A long disconnection can span half the sequence space. Re-sync but require a new ACK.
+
     havePeerSeq_ = heardAck_ = false;
   }
   if (havePeerSeq_ && !newer(out.seq, peerSeq_)) return false;
@@ -285,5 +286,5 @@ bool unpackSample(const Frame& frame, RangeSample& out) {
   out = {state, mm, us};
   return true;
 }
-}  // namespace wire
-}  // namespace race
+}
+}

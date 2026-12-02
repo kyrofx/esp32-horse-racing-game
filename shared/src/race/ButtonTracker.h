@@ -3,7 +3,7 @@
 #include "Config.h"
 
 namespace race {
-// A switch held at startup does not satisfy the test. Observe a fresh press and release.
+
 class ButtonTracker {
  public:
   void reset(bool pressed, uint32_t now) {
@@ -31,4 +31,4 @@ class ButtonTracker {
   bool raw_ = false, stable_ = false, sawPress_ = false, passed_ = false;
   uint32_t changedAt_ = 0;
 };
-}  // namespace race
+}

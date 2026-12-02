@@ -24,6 +24,7 @@ class Sonar {
   void begin();
   bool start(uint32_t now);
   bool poll(RangeSample& out);
+  const char* timeoutDetail() const { return timeoutDetail_; }
 
  private:
   static void IRAM_ATTR interrupt(void* self);
@@ -34,8 +35,9 @@ class Sonar {
   portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;
   bool ready_ = false, active_ = false, pending_ = false, sampled_ = false;
   RangeSample immediate_;
+  const char* timeoutDetail_ = "WAIT";
   uint32_t lastShot_ = 0, startUs_ = 0;
-  // Written by the GPIO interrupt or accessed with mux_ held.
+
   volatile bool listening_ = false, rising_ = false, complete_ = false;
   volatile uint32_t riseUs_ = 0, fallUs_ = 0;
 };
@@ -74,4 +76,4 @@ class MotorDriver {
   bool ready_ = false;
 };
 #endif
-}  // namespace race
+}

@@ -63,7 +63,7 @@ const char* MotorTrial::prepare(uint32_t now, uint8_t motor, bool reverse, uint3
 
 const char* MotorTrial::confirm(uint32_t now, uint32_t token, bool permitted) {
   if (state_ != State::Confirm) return "prepare a trial first";
-  state_ = State::Idle;  // any confirm attempt consumes the request
+  state_ = State::Idle;
   if (token != token_ || elapsed(now, stateAt_) >= config::kConfirmMs) return "wrong or expired token";
   if (const char* reason = interlock(now, motor_, permitted)) return reason;
   baselineMm_ = (uint32_t(latest_[motor_].range.mm) + previous_[motor_].range.mm) / 2;
@@ -153,6 +153,16 @@ void MotorTrial::fail(uint32_t now, const char* reason) {
   state_ = State::Fault;
 }
 
+bool MotorTrial::finishGameBurst(int8_t expectedSign) {
+  if (state_ != State::Observe) return false;
+  if (expectedSign && (movementMm_ > 0) != (expectedSign > 0)) {
+    fail(stateAt_, "horse moved away from the finish");
+    return false;
+  }
+  state_ = State::Idle;
+  return true;
+}
+
 bool MotorTrial::recordObservation(uint32_t now, bool ok) {
   if (state_ != State::Observe || elapsed(now, stateAt_) >= config::kObserveMs) return false;
   if (ok) {
@@ -177,4 +187,4 @@ Verdict MotorTrial::verdict(uint8_t motor) const {
   if (f == Verdict::Pass && r == Verdict::Pass) return Verdict::Pass;
   return Verdict::Manual;
 }
-}  // namespace race
+}

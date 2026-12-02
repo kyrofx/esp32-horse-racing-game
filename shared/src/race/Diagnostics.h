@@ -47,7 +47,7 @@ class OledTest {
   void start();
   void tick(Console& out);
   bool confirm(bool ok);
-  void motorScreen(const char (&rows)[4][22], Console& out);
+  void drawStatus(const char (&rows)[4][22], Console& out);
   bool busy() const { return step_ != Step::Idle; }
   Verdict bus() const { return bus_; }
   Verdict display() const { return display_; }
@@ -100,4 +100,4 @@ class Diagnostics {
   LedTest leds;
   bool stream = false;
 };
-}  // namespace race
+}

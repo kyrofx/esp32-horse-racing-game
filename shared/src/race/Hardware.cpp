@@ -9,15 +9,15 @@ bool PulseOutput::begin(uint8_t pin, uint8_t channel, const rmt_item32_t* items,
   channel_ = static_cast<rmt_channel_t>(channel);
   digitalWrite(pin, LOW);
   pinMode(pin, OUTPUT);
-  // This is an IDF API; convert the Arduino label exactly once at the boundary.
+
   const gpio_num_t gpio = static_cast<gpio_num_t>(digitalPinToGPIONumber(pin));
   const rmt_config_t params = RMT_DEFAULT_CONFIG_TX(gpio, channel_);
-  // The entire train (and its zero terminator) fits in one block. No ISR refill or loop.
+
   ready_ = count <= SOC_RMT_MEM_WORDS_PER_CHANNEL && rmt_config(&params) == ESP_OK &&
            rmt_set_source_clk(channel_, RMT_BASECLK_APB) == ESP_OK &&
            rmt_fill_tx_items(channel_, items, count, 0) == ESP_OK;
   if (!ready_) {
-    gpio_reset_pin(gpio);  // detach any partially configured RMT output
+    gpio_reset_pin(gpio);
     digitalWrite(pin, LOW);
     pinMode(pin, OUTPUT);
   }
@@ -28,12 +28,12 @@ bool PulseOutput::start() { return ready_ && rmt_tx_start(channel_, true) == ESP
 void PulseOutput::off() { if (ready_) rmt_tx_stop(channel_); }
 
 void Sonar::begin() {
-  pinMode(board::kEcho, INPUT_PULLDOWN);  // keep a disconnected ECHO from reading as pulses
+  pinMode(board::kEcho, INPUT_PULLDOWN);
   echoGpio_ = static_cast<gpio_num_t>(digitalPinToGPIONumber(board::kEcho));
   rmt_item32_t pulses[2]{};
   pulses[0].level0 = 1;
   pulses[0].duration0 = config::kTriggerUs;
-  pulses[0].duration1 = 1;  // low, then the all-zero end marker
+  pulses[0].duration1 = 1;
   ready_ = trigger_.begin(board::kTrig, board::kSonarRmt, pulses, 2);
   if (ready_) attachInterruptArg(board::kEcho, &Sonar::interrupt, this, CHANGE);
 }
@@ -43,6 +43,7 @@ bool Sonar::start(uint32_t now) {
   sampled_ = true;
   lastShot_ = now;
   if (!ready_ || gpio_get_level(echoGpio_)) {
+    timeoutDetail_ = "ECHO HIGH";
     immediate_ = {ready_ ? RangeState::Timeout : RangeState::HardwareError};
     pending_ = true;
     return true;
@@ -91,7 +92,7 @@ bool Sonar::poll(RangeSample& out) {
   if (!active_) return false;
   const bool timedOut = elapsed(micros(), startUs_) >= config::kEchoTimeoutUs;
   portENTER_CRITICAL(&mux_);
-  const bool complete = complete_;
+  const bool complete = complete_, rising = rising_;
   const uint32_t fall = fallUs_, rise = riseUs_;
   if (complete || timedOut) listening_ = false;
   portEXIT_CRITICAL(&mux_);
@@ -100,6 +101,7 @@ bool Sonar::poll(RangeSample& out) {
   if (complete && elapsed(fall, startUs_) <= config::kEchoTimeoutUs && elapsed(fall, rise) <= config::kEchoTimeoutUs) {
     out = measureEcho(uint16_t(elapsed(fall, rise)));
   } else {
+    timeoutDetail_ = rising ? "ECHO LONG" : "NO ECHO";
     out = {RangeState::Timeout};
   }
   return true;
@@ -163,4 +165,4 @@ void MotorDriver::off() {
   }
 }
 #endif
-}  // namespace race
+}
