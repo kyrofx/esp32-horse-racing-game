@@ -16,7 +16,7 @@ using State = MotorTrial::State;
 void framing() {
 
   const Frame original{Kind::Stop, Role::Node, 0x12345678, 0, 0, {}};
-  const uint8_t expected[] = {0, 3, 4, 4, 5, 0x78, 0x56, 0x34, 0x12, 1, 1, 3, 0x7d, 0x49, 0};
+  const uint8_t expected[] = {0, 3, 5, 4, 5, 0x78, 0x56, 0x34, 0x12, 1, 1, 3, 0x38, 0x26, 0};
   uint8_t encoded[kMaxFrame];
   const size_t n = encode(original, encoded);
   assert(n == sizeof(expected));
@@ -69,7 +69,8 @@ struct Pair {
   unsigned ledUpdates = 0;
   uint8_t ledMask = 0, reportedLedMask = config::kLedSweepActive;
   PlayerPanel panel;
-  unsigned panelUpdates = 0;
+  unsigned panelUpdates = 0, jumpRequests = 0, jumpCompletions = 0;
+  uint16_t completedJump = 0;
 
   Pair() { node.begin(0x12345678); nano.begin(0xaabbccdd); }
 
@@ -87,6 +88,11 @@ struct Pair {
       }
       if (frame.kind == Kind::Status) reportedLedMask = frame.data[6];
       if (frame.kind == Kind::PlayerPanel && panel.decode(frame.data)) ++panelUpdates;
+      if (frame.kind == Kind::TimedJump) ++jumpRequests;
+      if (frame.kind == Kind::JumpResult && frame.data[2] == uint8_t(JumpResult::Complete)) {
+        ++jumpCompletions;
+        completedJump = get16(frame.data);
+      }
     }
   }
 
@@ -99,6 +105,28 @@ struct Pair {
     }
   }
 };
+
+void timedJumpPackets() {
+  Pair pair;
+  pair.run(0, 250);
+  const uint8_t jump[] = {1, 0};
+  uint16_t seq = 0;
+  assert(pair.node.send(Kind::TimedJump, jump, sizeof(jump), &seq));
+  const auto repeatedRequest = pair.toNano.queue;
+  pair.receive(pair.nano, pair.toNano, 250);
+  pair.toNano.queue = repeatedRequest;
+  pair.receive(pair.nano, pair.toNano, 251);
+  assert(pair.jumpRequests == 1);
+
+  uint8_t result[] = {0, 0, uint8_t(JumpResult::Complete)};
+  put16(result, seq);
+  assert(pair.nano.send(Kind::JumpResult, result, sizeof(result)));
+  const auto repeatedResult = pair.toNode.queue;
+  pair.receive(pair.node, pair.toNode, 375);
+  pair.toNode.queue = repeatedResult;
+  pair.receive(pair.node, pair.toNode, 376);
+  assert(pair.jumpCompletions == 1 && pair.completedJump == seq);
+}
 
 void playerPanelPackets() {
   Pair pair;
@@ -450,21 +478,13 @@ void motorEvidenceAndCooldown() {
   assert(rig.bridge.starts == 4 && !rig.bridge.active);
 }
 
-void gameBurstEvidence() {
-  for (int8_t expected : {-1, 0, 1}) {
-    Rig rig;
-    rig.start(kNow, 1);
-    assert(!rig.trial.finishGameBurst(expected));
-    const uint32_t off = kNow + config::kMotorBurstMs;
-    rig.trial.tick(off, true);
-    rig.range(off + 100, 1, 330);
-    assert(!rig.trial.finishGameBurst(expected));
-    rig.range(off + 260, 1, 330);
-    assert(rig.trial.finishGameBurst(expected) == (expected >= 0));
-    assert(rig.trial.state() == (expected >= 0 ? State::Idle : State::Fault));
-    assert(!rig.bridge.active && rig.bridge.starts == 1);
-    assert(rig.trial.direction(1, false) == (expected >= 0 ? Verdict::Manual : Verdict::Fail));
-  }
+void timedJumpCooldown() {
+  Rig rig;
+  assert(rig.trial.cooldownComplete(kNow));
+  rig.trial.noteDriveOff(kNow);
+  assert(!rig.trial.cooldownComplete(kNow + config::kMinMotorOffMs - 1));
+  assert(rig.trial.cooldownComplete(kNow + config::kMinMotorOffMs));
+  assert(!rig.bridge.active);
 }
 
 void motorFailures() {
@@ -526,6 +546,7 @@ int main() {
   const struct Test { const char* name; void (*run)(); } tests[] = {
       {"framing, CRC and resynchronization", framing},
       {"bidirectional heartbeat, sequence wrap and peer reboot", linkHeartbeat},
+      {"timed jump request and completion replay rejection", timedJumpPackets},
       {"P2 OLED panel updates, release and invalid packets", playerPanelPackets},
       {"P2 LED updates, applied-state report and role validation", ledStatePackets},
       {"interactive pairing with arbitrary order and release guards", physicalButtonPairing},
@@ -536,7 +557,7 @@ int main() {
       {"sonar conversion, result schema and timeout", sonarResults},
       {"motor lockout, fresh baseline and one-shot confirmation", motorPreconditions},
       {"four motor directions, manual evidence and shared cooldown", motorEvidenceAndCooldown},
-      {"game burst direction validation and fault latch", gameBurstEvidence},
+      {"shared cooldown after a timed jump", timedJumpCooldown},
       {"motor faults shut off outputs and never retry", motorFailures},
   };
   for (const auto& test : tests) {

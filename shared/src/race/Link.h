@@ -7,7 +7,7 @@
 
 namespace race {
 namespace wire {
-enum class Kind : uint8_t { Ping = 1, Ack, Test, Stop, SampleRequest, Sample, Status, LedState, P1Button, ButtonArm, GameBurst, GameResult, PlayerPanel };
+enum class Kind : uint8_t { Ping = 1, Ack, Test, Stop, SampleRequest, Sample, Status, LedState, P1Button, ButtonArm, TimedJump, JumpResult, PlayerPanel };
 enum class PanelMode : uint8_t { Menu, Play, Debug, Setup, Track, Jog, Misc, Motor, Test };
 
 struct PlayerPanel {
@@ -27,9 +27,9 @@ struct PlayerPanel {
   }
 };
 
-enum class GameResult : uint8_t { Refused, Moved, Fault };
+enum class JumpResult : uint8_t { Refused, Complete, Interrupted };
 enum class Role : uint8_t { Node, Nano };
-constexpr uint8_t kVersion = 4;
+constexpr uint8_t kVersion = 5;
 constexpr size_t kStatusSize = 8;
 constexpr size_t kMaxPayload = kStatusSize;
 constexpr size_t kHeader = 10;

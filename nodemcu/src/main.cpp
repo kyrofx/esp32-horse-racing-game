@@ -12,17 +12,7 @@ using wire::Kind;
 constexpr char kMappingNamespace[] = "race-pairing";
 constexpr char kMappingKey[] = "map-v2";
 constexpr char kLedMappingKey[] = "led-map-v1";
-constexpr char kTrackKey[] = "track-v1";
-
-struct Track {
-  uint16_t start = 0;
-  uint16_t finish = 0;
-  bool valid() const {
-    return start >= config::kSonarMinMm && start <= config::kSonarMaxMm &&
-           finish >= config::kSonarMinMm && finish <= config::kSonarMaxMm &&
-           abs(int(finish) - int(start)) >= 2 * config::kRaceStartToleranceMm;
-  }
-};
+constexpr char kJumpCountKey[] = "jump-count-v1";
 
 class Controller {
  public:
@@ -39,8 +29,11 @@ class Controller {
     for (uint8_t i = 0; i < 8; ++i) ledMapping_.inputForLed[i] = i % 4;
     loadMapping(kLedMappingKey, ledMapping_);
     Preferences storage;
-    if (storage.begin(kMappingNamespace, true) && storage.getBytesLength(kTrackKey) == sizeof(tracks_))
-      storage.getBytes(kTrackKey, tracks_, sizeof(tracks_));
+    if (storage.begin(kMappingNamespace, true) && storage.getBytesLength(kJumpCountKey) == sizeof(jumpGoals_)) {
+      storage.getBytes(kJumpCountKey, jumpGoals_, sizeof(jumpGoals_));
+      for (auto& goal : jumpGoals_)
+        if (goal > config::kMaxRaceJumps) goal = 0;
+    }
     reportPairing();
   }
 
@@ -57,13 +50,12 @@ class Controller {
     updateButtonLeds(now);
     RangeSample sample;
     if (sonar_.poll(sample)) {
-      sampleRange(0, sample, now);
+      ranges_[0].sample(sample, now);
       uint8_t data[7];
       wire::packSample(sample, data);
       uart_.link.send(Kind::Sample, data, sizeof(data));
     }
     scheduleSonar(now);
-    serviceGame(now);
     if (diag_.stream && elapsed(now, reportAt_) >= config::kConsoleReportMs) {
       reportAt_ = now;
       ranges_[0].print(diag_.console, 1, now);
@@ -135,7 +127,7 @@ class Controller {
       case Screen::Setup:
         strcpy(rows[0], "SET");
         strcpy(rows[1], "1 BUTTONS   2 LEDS");
-        strcpy(rows[2], "3 TRACK     4 JOG");
+        strcpy(rows[2], "3 TEACH     4 JOG");
         snprintf(rows[3], 22, "%s", gameNote_ ? gameNote_ : "P2 BUTTONS SELECT");
         break;
       case Screen::Misc:
@@ -145,27 +137,26 @@ class Controller {
         strcpy(rows[3], "HOLD P2 B4 HOME");
         break;
       case Screen::Track:
-        snprintf(rows[0], 22, "P1 %u TO %u MM", tracks_[0].start, tracks_[0].finish);
-        snprintf(rows[1], 22, "P2 %u TO %u MM", tracks_[1].start, tracks_[1].finish);
-        strcpy(rows[2], "1 2 P1   3 4 P2");
-        snprintf(rows[3], 22, "%s", gameNote_ ? gameNote_ : "START THEN FINISH");
+        snprintf(rows[0], 22, "P%u JUMPS %u SET %u", jogLane_ + 1, taughtJumps_, jumpGoals_[jogLane_]);
+        strcpy(rows[1], "P2 B1 B2 RESET LANE");
+        strcpy(rows[2], "P1 B1 JUMP P2 B3 SAVE");
+        snprintf(rows[3], 22, "%s", gameNote_ ? gameNote_ : jumpStatus(now, "PLACE AT START"));
         break;
       case Screen::Jog:
         snprintf(rows[0], 22, "JOG P%u   P2 SELECT", jogLane_ + 1);
         strcpy(rows[1], "P1 B1 FWD  B2 REV");
-        if (freshRange(jogLane_, now)) snprintf(rows[2], 22, "%u MM", ranges_[jogLane_].last.mm);
-        else strcpy(rows[2], "NO RANGE");
-        snprintf(rows[3], 22, "%s", gameNote_ ? gameNote_ : gamePending_ ? "CHECKING MOVEMENT" : "HOLD P2 B4 HOME");
+        snprintf(rows[2], 22, "%s", gameNote_ ? gameNote_ : jumpStatus(now, "READY"));
+        strcpy(rows[3], "HOLD P2 B4 HOME");
         break;
       case Screen::Play:
         strcpy(rows[0], gameWinner_ ? (gameWinner_ == 1 ? "P1 WINS" : "P2 WINS") : "HORSE RACE");
         for (uint8_t i = 0; i < 2; ++i) {
-          if (raceActive_) snprintf(rows[i + 1], 22, "P%u BUTTON %u %u%%", i + 1, prompts_[i] + 1, progress(i));
-          else if (tracks_[i].valid() && freshRange(i, now)) snprintf(rows[i + 1], 22, "P%u %u MM", i + 1, ranges_[i].last.mm);
-          else snprintf(rows[i + 1], 22, "P%u %s", i + 1, tracks_[i].valid() ? "NO RANGE" : "SET TRACK");
+          if (raceActive_) snprintf(rows[i + 1], 22, "P%u B%u %u OF %u", i + 1, prompts_[i] + 1, jumps_[i], jumpGoals_[i]);
+          else if (jumpGoals_[i]) snprintf(rows[i + 1], 22, "P%u %u OF %u JUMPS", i + 1, jumps_[i], jumpGoals_[i]);
+          else snprintf(rows[i + 1], 22, "P%u TEACH JUMPS", i + 1);
         }
-        snprintf(rows[3], 22, "%s", gameNote_ ? gameNote_ : gamePending_ ? "CHECKING MOVEMENT" :
-                 raceActive_ ? (coolingDown(now) ? "WAIT FOR MOTOR" : "PRESS LIT BUTTON") : "P2 B1 START");
+        snprintf(rows[3], 22, "%s", gameNote_ ? gameNote_ :
+                 raceActive_ ? jumpStatus(now, "PRESS LIT BUTTON") : "P2 B1 START");
         break;
       case Screen::Test: return;
     }
@@ -209,14 +200,17 @@ class Controller {
       switch (prior) {
         case 1: startPairing(now, false); break;
         case 2: startPairing(now, true); break;
-        case 4: screen_ = Screen::Track; break;
+        case 4: screen_ = Screen::Track; taughtJumps_ = 0; jogLane_ = 0; break;
         case 8: screen_ = Screen::Jog; break;
       }
-    } else if (screen_ == Screen::Track && (prior == 1 || prior == 2 || prior == 4 || prior == 8)) {
-      captureTrack(now, prior);
-    } else if (screen_ == Screen::Jog && (prior == 1 || prior == 2) && !gamePending_) {
-      jogLane_ = prior == 1 ? 0 : 1;
-      gameNote_ = nullptr;
+    } else if ((screen_ == Screen::Track || screen_ == Screen::Jog) && !gamePending_) {
+      if (prior == 1 || prior == 2) {
+        jogLane_ = prior == 1 ? 0 : 1;
+        taughtJumps_ = 0;
+        gameNote_ = nullptr;
+      } else if (screen_ == Screen::Track && prior == 4) {
+        saveJumpGoal();
+      }
     } else if (screen_ == Screen::Misc) {
       if (prior == 1) startTests(now);
       if (prior == 2) screen_ = Screen::Motor;
@@ -236,52 +230,34 @@ class Controller {
     }
   }
 
-  void sampleRange(uint8_t lane, const RangeSample& sample, uint32_t now) {
-    const auto& old = ranges_[lane];
-    stableRange_[lane] = sample.state == RangeState::Valid && freshRange(lane, now) &&
-                         abs(int(sample.mm) - int(old.last.mm)) <= config::kStationaryJitterMm;
-    ranges_[lane].sample(sample, now);
-  }
-
   bool freshRange(uint8_t lane, uint32_t now) const {
     return ranges_[lane].last.state == RangeState::Valid &&
            elapsed(now, ranges_[lane].receivedAt) < config::kSampleFreshMs;
   }
 
-  void captureTrack(uint32_t now, uint8_t selection) {
-    const uint8_t lane = selection >= 4 ? 1 : 0;
-    const bool finish = selection == 2 || selection == 8;
-    if (!freshRange(lane, now) || !stableRange_[lane]) {
-      gameNote_ = "NEED STABLE RANGE";
+  void saveJumpGoal() {
+    if (!taughtJumps_) {
+      gameNote_ = "MAKE AT LEAST 1 JUMP";
       return;
     }
-    Track candidate = tracks_[lane];
-    (finish ? candidate.finish : candidate.start) = ranges_[lane].last.mm;
-    if (candidate.start && candidate.finish && !candidate.valid()) {
-
-      (finish ? candidate.start : candidate.finish) = 0;
-    }
-    Track saved[2] = {tracks_[0], tracks_[1]};
-    saved[lane] = candidate;
+    uint8_t saved[] = {jumpGoals_[0], jumpGoals_[1]};
+    saved[jogLane_] = taughtJumps_;
     Preferences storage;
     if (!storage.begin(kMappingNamespace, false) ||
-        storage.putBytes(kTrackKey, saved, sizeof(saved)) != sizeof(saved)) {
+        storage.putBytes(kJumpCountKey, saved, sizeof(saved)) != sizeof(saved)) {
       gameNote_ = "SAVE FAILED";
       return;
     }
-    tracks_[lane] = candidate;
-    gameNote_ = candidate.valid() ? "TRACK SAVED" : finish ? "SET START" : "SET FINISH";
+    jumpGoals_[jogLane_] = taughtJumps_;
+    gameNote_ = "JUMP COUNT SAVED";
   }
 
   bool gameHardwareReady(uint32_t now) const {
-    return freshNanoStatus(now) && remote_[5] == 1;
+    return freshNanoStatus(now) && (remote_[5] == 1 || remote_[5] == 4);
   }
 
   unsigned progress(uint8_t lane) const {
-    const auto& track = tracks_[lane];
-    const int percent = 100 * (int(ranges_[lane].last.mm) - int(track.start)) /
-                        (int(track.finish) - int(track.start));
-    return unsigned(constrain(percent, 0, 100));
+    return 100u * jumps_[lane] / jumpGoals_[lane];
   }
 
   void choosePrompt(uint8_t lane) {
@@ -291,18 +267,20 @@ class Controller {
   void startRace(uint32_t now) {
     gameWinner_ = 0;
     if (!mapping_.valid()) { gameNote_ = "SET BUTTONS FIRST"; return; }
-    if (!tracks_[0].valid() || !tracks_[1].valid()) { gameNote_ = "SET BOTH TRACKS"; return; }
-    if (!freshRange(0, now) || !freshRange(1, now)) { gameNote_ = "CHECK BOTH SENSORS"; return; }
+    if (!jumpGoals_[0] || !jumpGoals_[1]) { gameNote_ = "TEACH BOTH LANES"; return; }
     if (!gameHardwareReady(now)) { gameNote_ = "MOTORS LOCKED"; return; }
     for (uint8_t i = 0; i < 2; ++i) {
-      if (!stableRange_[i] || abs(int(ranges_[i].last.mm) - int(tracks_[i].start)) > config::kRaceStartToleranceMm) {
-        gameNote_ = "MOVE BOTH TO START";
-        return;
-      }
+      jumps_[i] = 0;
       choosePrompt(i);
     }
     gameNote_ = nullptr;
-    raceActive_ = permit_ = true;
+    raceActive_ = true;
+    grantJumpPermission(now);
+  }
+
+  void grantJumpPermission(uint32_t now) {
+    permit_ = true;
+    jumpPermissionAt_ = now;
   }
 
   void clearMotionPermission(uint32_t now, const char* note) {
@@ -321,7 +299,6 @@ class Controller {
 
   void serviceGame(uint32_t now) {
     if ((raceActive_ || gamePending_) && !uart_.link.online(now)) stopMotion(now, "LINK LOST");
-    else if (raceActive_ && (!freshRange(0, now) || !freshRange(1, now))) stopMotion(now, "SENSOR LOST");
     else if (gamePending_ && elapsed(now, gameSentAt_) >= config::kRaceReplyMs) stopMotion(now, "MOTOR NO REPLY");
   }
 
@@ -329,44 +306,52 @@ class Controller {
     return gameSent_ && elapsed(now, gameFinishedAt_) < config::kMinMotorOffMs;
   }
 
-  void requestGameBurst(uint32_t now, uint8_t lane, bool reverse) {
-    if (gamePending_) return;
-    if (!gameHardwareReady(now) || !freshRange(lane, now)) {
-      stopMotion(now, !freshRange(lane, now) ? "CHECK SENSOR" : "MOTORS LOCKED");
+  const char* jumpStatus(uint32_t now, const char* ready) const {
+    if (gamePending_) return "JUMPING";
+    return coolingDown(now) || (permit_ && elapsed(now, jumpPermissionAt_) < config::kHeartbeatMs)
+             ? "WAIT FOR MOTOR" : ready;
+  }
+
+  void requestJump(uint32_t now, uint8_t lane, bool reverse) {
+    if (gamePending_ || coolingDown(now)) return;
+    if (!gameHardwareReady(now)) {
+      stopMotion(now, "MOTORS LOCKED");
       return;
     }
-    if (coolingDown(now) || !stableRange_[lane]) return;
-    if (raceActive_ && progress(lane) == 100) {
-      stopMotion(now, "HORSE PAST FINISH");
+    if (screen_ == Screen::Track && taughtJumps_ == config::kMaxRaceJumps) {
+      gameNote_ = "JUMP COUNT LIMIT";
       return;
     }
     if (!permit_) {
-      permit_ = true;
-      gameNote_ = "PRESS AGAIN TO JOG";
+      grantJumpPermission(now);
+      gameNote_ = "PRESS AGAIN TO JUMP";
       return;
     }
-    const uint8_t direction = raceActive_ ? (tracks_[lane].finish > tracks_[lane].start ? 2 : 0) : 1;
-    const uint8_t body[] = {lane, uint8_t(reverse), direction};
-    if (!uart_.link.send(Kind::GameBurst, body, sizeof(body), &gameSeq_)) return;
+    if (elapsed(now, jumpPermissionAt_) < config::kHeartbeatMs) return;
+    const uint8_t body[] = {lane, uint8_t(reverse)};
+    if (!uart_.link.send(Kind::TimedJump, body, sizeof(body), &gameSeq_)) return;
     gameNote_ = nullptr;
     gamePending_ = gameSent_ = true;
     gameLane_ = lane;
     gameSentAt_ = now;
   }
 
-  void handleGameResult(const wire::Frame& frame, uint32_t now) {
+  void handleJumpResult(const wire::Frame& frame, uint32_t now) {
     if (!gamePending_ || wire::get16(frame.data) != gameSeq_) return;
     gamePending_ = false;
     gameFinishedAt_ = now;
-    if (frame.data[2] != uint8_t(wire::GameResult::Moved)) {
-      stopMotion(now, frame.data[2] == uint8_t(wire::GameResult::Fault) ? "MOTOR FAULT" : "BURST REFUSED");
+    if (frame.data[2] != uint8_t(wire::JumpResult::Complete)) {
+      stopMotion(now, frame.data[2] == uint8_t(wire::JumpResult::Refused) ? "JUMP REFUSED" : "JUMP INTERRUPTED");
       return;
     }
-    if (!raceActive_) { gameNote_ = "MOVED"; return; }
-    if (!freshRange(gameLane_, now)) { stopMotion(now, "SENSOR LOST"); return; }
-    if (progress(gameLane_) == 100) {
+    if (screen_ == Screen::Track) {
+      ++taughtJumps_;
+      return;
+    }
+    if (!raceActive_) return;
+    if (++jumps_[gameLane_] >= jumpGoals_[gameLane_]) {
       gameWinner_ = gameLane_ + 1;
-      stopMotion(now, "P2 B1 NEW RACE");
+      stopMotion(now, "RESET HORSES P2 B1");
     } else {
       choosePrompt(gameLane_);
     }
@@ -378,14 +363,16 @@ class Controller {
     const bool tappedP2B4 = previousGameButtons_[1] == 8 && !buttons[1] && !menuHoldUsed_;
     previousGameButtons_[0] = buttons[0];
     previousGameButtons_[1] = buttons[1];
-    if (screen_ == Screen::Jog && pressed1 && (buttons[0] == 1 || buttons[0] == 2)) {
-      requestGameBurst(now, jogLane_, buttons[0] == 2);
+    if (screen_ == Screen::Track && pressed1 && buttons[0] == 1) {
+      requestJump(now, jogLane_, false);
+    } else if (screen_ == Screen::Jog && pressed1 && (buttons[0] == 1 || buttons[0] == 2)) {
+      requestJump(now, jogLane_, buttons[0] == 2);
     } else if (raceActive_) {
       const bool correct[] = {pressed1 && buttons[0] == (1u << prompts_[0]),
                               prompts_[1] == 3 ? tappedP2B4 : pressed2 && buttons[1] == (1u << prompts_[1])};
       const uint8_t nextLane = gameLane_ ^ 1;
-      if (correct[nextLane]) requestGameBurst(now, nextLane, false);
-      else if (correct[gameLane_]) requestGameBurst(now, gameLane_, false);
+      if (correct[nextLane]) requestJump(now, nextLane, false);
+      else if (correct[gameLane_]) requestJump(now, gameLane_, false);
     }
   }
 
@@ -591,13 +578,13 @@ class Controller {
     RangeSample sample;
     if (frame.kind == Kind::Sample && waiting_ && wire::get16(frame.data + 5) == shotSeq_ &&
         elapsed(now, slotAt_) < config::kRemoteShotTimeoutMs && wire::unpackSample(frame, sample)) {
-      sampleRange(1, sample, now);
+      ranges_[1].sample(sample, now);
       waiting_ = false;
-    } else if (frame.kind == Kind::GameResult) {
-      handleGameResult(frame, now);
+    } else if (frame.kind == Kind::JumpResult) {
+      handleJumpResult(frame, now);
     } else if (frame.kind == Kind::Status) {
       for (uint8_t i = 0; i < 5; ++i) if (frame.data[i] > uint8_t(Verdict::Fail)) return;
-      if (frame.data[5] > 3 || (frame.data[6] > config::kLedMask && frame.data[6] != config::kLedSweepActive)) return;
+      if (frame.data[5] > 4 || (frame.data[6] > config::kLedMask && frame.data[6] != config::kLedSweepActive)) return;
       if (frame.data[7] > 100 || frame.data[7] % 25 || (frame.data[7] && frame.data[5] != 3)) return;
       memcpy(remote_, frame.data, sizeof(remote_));
       remoteStatus_ = true;
@@ -655,7 +642,7 @@ class Controller {
     if (freshNanoStatus(now)) {
       diag_.console.log("P2 OLED I2C: %s | screen: %s | LEDs: %s", label(Verdict(remote_[0])), label(Verdict(remote_[1])), label(Verdict(remote_[2])));
       diag_.console.log("Nano motor 1: %s | motor 2: %s | %s", label(Verdict(remote_[3])), label(Verdict(remote_[4])),
-                        remote_[5] == 3 ? "P1 button armed" : remote_[5] == 2 ? "FAULT LATCHED" : remote_[5] == 1 ? "configured" : "locked");
+                        remote_[5] == 3 ? "P1 button armed" : remote_[5] == 2 ? "FAULT LATCHED" : remote_[5] == 1 ? "configured" : remote_[5] == 4 ? "timed jumps ready" : "locked");
     } else {
       diag_.console.log("P2 OLED, LEDs, motors: MANUAL CHECK (no current Nano report).");
     }
@@ -746,13 +733,12 @@ class Controller {
   uint8_t lastButtonState_ = 0xff;
   uint32_t buttonSentAt_ = 0;
   Screen screen_ = Screen::Menu;
-  Track tracks_[2];
-  bool stableRange_[2]{};
+  uint8_t jumpGoals_[2]{}, jumps_[2]{}, taughtJumps_ = 0;
   uint8_t liveButtons_[2]{}, previousGameButtons_[2]{}, prompts_[2]{};
   uint8_t gameLane_ = 0, jogLane_ = 0, gameWinner_ = 0;
   bool raceActive_ = false, gamePending_ = false, gameSent_ = false;
   uint16_t gameSeq_ = 0;
-  uint32_t gameSentAt_ = 0, gameFinishedAt_ = 0;
+  uint32_t gameSentAt_ = 0, gameFinishedAt_ = 0, jumpPermissionAt_ = 0;
   const char* gameNote_ = nullptr;
   uint32_t menuPressedAt_ = 0;
   uint8_t menuButton_ = 0;

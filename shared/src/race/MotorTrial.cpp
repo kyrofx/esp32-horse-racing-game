@@ -35,7 +35,7 @@ bool MotorTrial::inWindow(uint8_t motor, const RangeSample& range) const {
 const char* MotorTrial::interlock(uint32_t now, uint8_t motor, bool permitted) const {
   if (const char* reason = lockReason()) return reason;
   if (!permitted) return "need a live bidirectional UART heartbeat and Node motion permission";
-  if (elapsed(now, offAt_) < config::kMinMotorOffMs) return "minimum motor off time has not elapsed";
+  if (!cooldownComplete(now)) return "minimum motor off time has not elapsed";
   const Reading& a = latest_[motor];
   const Reading& b = previous_[motor];
   if (!inWindow(motor, a.range) || !inWindow(motor, b.range) ||
@@ -151,16 +151,6 @@ void MotorTrial::fail(uint32_t now, const char* reason) {
   results_[motor_][reverse_] = Verdict::Fail;
   fault_ = reason;
   state_ = State::Fault;
-}
-
-bool MotorTrial::finishGameBurst(int8_t expectedSign) {
-  if (state_ != State::Observe) return false;
-  if (expectedSign && (movementMm_ > 0) != (expectedSign > 0)) {
-    fail(stateAt_, "horse moved away from the finish");
-    return false;
-  }
-  state_ = State::Idle;
-  return true;
 }
 
 bool MotorTrial::recordObservation(uint32_t now, bool ok) {

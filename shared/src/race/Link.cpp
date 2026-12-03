@@ -28,7 +28,8 @@ uint16_t crc16(const uint8_t* data, size_t length) {
 uint8_t payloadSize(Kind kind) {
   switch (kind) {
     case Kind::Ping: case Kind::LedState: case Kind::P1Button: return 1;
-    case Kind::GameBurst: case Kind::GameResult: return 3;
+    case Kind::TimedJump: return 2;
+    case Kind::JumpResult: return 3;
     case Kind::PlayerPanel: return PlayerPanel::kSize;
     case Kind::Ack: return 7;
     case Kind::Test: case Kind::Stop: case Kind::SampleRequest: case Kind::ButtonArm: return 0;
@@ -132,9 +133,9 @@ bool Decoder::push(uint8_t byte, uint32_t now, Frame& out) {
 bool Link::peerMaySend(Kind kind) const {
   if (kind == Kind::Ping || kind == Kind::Ack || kind == Kind::Sample) return true;
   if (role_ == Role::Nano) {
-    return kind == Kind::Test || kind == Kind::Stop || kind == Kind::SampleRequest || kind == Kind::LedState || kind == Kind::P1Button || kind == Kind::ButtonArm || kind == Kind::GameBurst || kind == Kind::PlayerPanel;
+    return kind == Kind::Test || kind == Kind::Stop || kind == Kind::SampleRequest || kind == Kind::LedState || kind == Kind::P1Button || kind == Kind::ButtonArm || kind == Kind::TimedJump || kind == Kind::PlayerPanel;
   }
-  return kind == Kind::Status || kind == Kind::GameResult;
+  return kind == Kind::Status || kind == Kind::JumpResult;
 }
 
 bool Link::receive(uint8_t byte, uint32_t now, Frame& out) {

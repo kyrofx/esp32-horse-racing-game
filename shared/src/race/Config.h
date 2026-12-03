@@ -40,7 +40,7 @@ constexpr uint8_t kMaxDutyPercent = 25;
 constexpr uint16_t kMaxMotorOnMs = 160;
 constexpr uint16_t kMinMotorOffMs = 1500;
 constexpr uint16_t kRaceReplyMs = 1300;
-constexpr uint16_t kRaceStartToleranceMm = 20;
+constexpr uint8_t kMaxRaceJumps = 99;
 constexpr uint8_t kButtonDuty[] = {25, 50, 75, 100};
 
 inline uint8_t buttonDriveState(uint8_t mask) {
@@ -55,6 +55,10 @@ inline uint8_t buttonDriveState(uint8_t mask) {
 }
 constexpr uint16_t kButtonDriveMs = 1000;
 constexpr uint16_t kButtonPeriodUs = 25000;
+constexpr uint8_t kJumpInputDuty = 25;
+constexpr uint8_t kJumpPeriods = 5;
+constexpr uint16_t kJumpInputMs = kJumpPeriods * kButtonPeriodUs / 1000;
+static_assert(kJumpInputMs <= kMaxMotorOnMs, "Jump exceeds motor timeout");
 constexpr uint16_t kConfirmMs = 20000;
 constexpr uint32_t kObserveMs = 60000;
 constexpr uint16_t kMotorSettleMs = 65;

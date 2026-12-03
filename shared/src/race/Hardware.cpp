@@ -6,6 +6,13 @@
 
 namespace race {
 bool PulseOutput::begin(uint8_t pin, uint8_t channel, const rmt_item32_t* items, uint16_t count) {
+  if (ready_ && pin_ != pin) {
+    off();
+    gpio_reset_pin(static_cast<gpio_num_t>(digitalPinToGPIONumber(pin_)));
+    digitalWrite(pin_, LOW);
+    pinMode(pin_, OUTPUT);
+  }
+  pin_ = pin;
   channel_ = static_cast<rmt_channel_t>(channel);
   digitalWrite(pin, LOW);
   pinMode(pin, OUTPUT);

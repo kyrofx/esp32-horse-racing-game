@@ -99,7 +99,7 @@ class Controller {
         case Mode::Play: strcpy(rows[0], "P2 PLAY"); break;
         case Mode::Debug: strcpy(rows[0], "P2 DEBUG"); break;
         case Mode::Setup: strcpy(rows[0], "P2 SET"); break;
-        case Mode::Track: strcpy(rows[0], "P2 TRACK"); break;
+        case Mode::Track: strcpy(rows[0], "P2 TEACH JUMPS"); break;
         case Mode::Jog: strcpy(rows[0], "P2 JOG"); break;
         case Mode::Misc: strcpy(rows[0], "P2 MISC"); break;
         case Mode::Motor: strcpy(rows[0], "P2 PWM BENCH"); break;
@@ -111,7 +111,7 @@ class Controller {
         snprintf(rows[3], 22, "P%u WINS", panel_.winner);
       else if (panel_.mode == Mode::Play && panel_.cue)
         snprintf(rows[3], 22, "PRESS %u   %u%%", panel_.cue, panel_.progress);
-      else if (panel_.mode == Mode::Debug || panel_.mode == Mode::Track) {
+      else if (panel_.mode == Mode::Debug) {
         if (ranges_[1].last.state == RangeState::Valid &&
             elapsed(now, ranges_[1].receivedAt) < config::kSampleFreshMs)
           snprintf(rows[3], 22, "RANGE %u MM", ranges_[1].last.mm);
@@ -119,8 +119,7 @@ class Controller {
       }
     }
     if (gamePending_) {
-      snprintf(rows[2], 22, "P%u MOTOR %s", trial_.motor() + 1,
-               trial_.state() == State::Driving ? "DRIVING" : "CHECK");
+      snprintf(rows[2], 22, "P%u JUMP", jumpMotor_ + 1);
     } else if (trial_.state() == State::Fault) {
       strcpy(rows[2], "MOTOR FAULT");
     } else if (buttonActive()) {
@@ -150,6 +149,7 @@ class Controller {
 
   void stopMotion(uint32_t now, const char* reason) {
     setButtonDriveState(now, ButtonDriveState::Disarmed);
+    endJump(now, wire::JumpResult::Interrupted);
     trial_.stop(now, reason);
   }
 
@@ -168,10 +168,10 @@ class Controller {
     diag_.console.log("P1 button armed for motor 1.");
   }
 
-  bool startButtonDrive(uint8_t duty) {
+  bool startInputPwm(uint8_t motor, bool reverse, uint8_t duty, size_t periods) {
     constexpr size_t cycles = config::kButtonDriveMs * 1000UL / config::kButtonPeriodUs;
     rmt_item32_t pulses[cycles + 1]{};
-    for (size_t i = 0; i < cycles; ++i) {
+    for (size_t i = 0; i < periods; ++i) {
       auto& pulse = pulses[i];
       pulse.level0 = 1;
 
@@ -179,7 +179,7 @@ class Controller {
       pulse.duration0 = config::kButtonPeriodUs * (duty == 100 ? 50 : duty) / 100;
       pulse.duration1 = config::kButtonPeriodUs - pulse.duration0;
     }
-    return buttonDrive_.begin(board::kDirection[0][0], board::kMotorRmt[0], pulses, cycles + 1) &&
+    return buttonDrive_.begin(board::kDirection[motor][reverse ? 1 : 0], board::kMotorRmt[motor], pulses, periods + 1) &&
            buttonDrive_.start();
   }
 
@@ -207,7 +207,7 @@ class Controller {
       return;
     }
     const uint8_t duty = config::kButtonDuty[state - 2];
-    if (!startButtonDrive(duty)) {
+    if (!startInputPwm(0, false, duty, config::kButtonDriveMs * 1000UL / config::kButtonPeriodUs)) {
       setButtonDriveState(now, ButtonDriveState::Disarmed);
       return;
     }
@@ -218,14 +218,28 @@ class Controller {
   }
 
   bool sensorDrivePermitted(uint32_t now) const {
-    return uart_.link.permitsMotion(now) && !diag_.busy() && (gamePending_ || bool(Serial));
+    return uart_.link.permitsMotion(now) && !diag_.busy() && bool(Serial);
   }
 
-  void sendGameResult(uint16_t seq, wire::GameResult result) {
+  void sendJumpResult(uint16_t seq, wire::JumpResult result) {
     uint8_t data[3];
     wire::put16(data, seq);
     data[2] = uint8_t(result);
-    uart_.link.send(Kind::GameResult, data, sizeof(data));
+    uart_.link.send(Kind::JumpResult, data, sizeof(data));
+  }
+
+  void endJump(uint32_t now, wire::JumpResult result) {
+    if (!gamePending_) return;
+    if (board::kBench.enablePinsWired) {
+      const auto outputs = driver_.outputs();
+      outputs.off(outputs.context);
+      trial_.noteDriveOff(now);
+    } else {
+      buttonDrive_.off();
+      buttonOffAt_ = now;
+    }
+    gamePending_ = false;
+    sendJumpResult(gameSeq_, result);
   }
 
   void serviceMotion(uint32_t now) {
@@ -236,28 +250,35 @@ class Controller {
 
     trial_.tick(now, sensorDrivePermitted(now));
     if (!gamePending_) return;
-    if (trial_.state() == State::Driving || trial_.state() == State::Verify) return;
-    const bool moved = trial_.finishGameBurst(gameDirection_);
-    gamePending_ = false;
-    sendGameResult(gameSeq_, moved ? wire::GameResult::Moved : wire::GameResult::Fault);
+    const uint16_t duration = board::kBench.enablePinsWired ? config::kMotorBurstMs : config::kJumpInputMs;
+    if (!uart_.link.permitsMotion(now) || diag_.busy())
+      endJump(now, wire::JumpResult::Interrupted);
+    else if (elapsed(now, jumpStartedAt_) >= duration)
+      endJump(now, wire::JumpResult::Complete);
   }
 
-  void startGameBurst(const wire::Frame& frame, uint32_t now) {
+  void startJump(const wire::Frame& frame, uint32_t now) {
     const uint8_t motor = frame.data[0];
     const uint8_t reverse = frame.data[1];
-    const uint8_t direction = frame.data[2];
-    if (motor > 1 || reverse > 1 || direction > 2 || gamePending_ || buttonArmed() || diag_.busy()) {
-      sendGameResult(frame.seq, wire::GameResult::Refused);
+    const bool useEnables = board::kBench.enablePinsWired;
+    const bool cooled = useEnables ? trial_.cooldownComplete(now)
+                                   : elapsed(now, buttonOffAt_) >= config::kMinMotorOffMs;
+    if (motor >= 2 || reverse > 1 || gamePending_ || buttonArmed() || diag_.busy() ||
+        trial_.state() != State::Idle || !cooled || !uart_.link.permitsMotion(now) ||
+        (useEnables && trial_.lockReason())) {
+      sendJumpResult(frame.seq, wire::JumpResult::Refused);
       return;
     }
-    const bool permitted = uart_.link.permitsMotion(now);
-    const uint32_t token = uint32_t(frame.seq) + 1;
-    if (trial_.prepare(now, motor, reverse, token, permitted) || trial_.confirm(now, token, permitted)) {
-      sendGameResult(frame.seq, trial_.state() == State::Fault ? wire::GameResult::Fault : wire::GameResult::Refused);
+    const auto outputs = driver_.outputs();
+    const bool started = useEnables ? outputs.burst(outputs.context, motor, reverse)
+                                    : startInputPwm(motor, reverse, config::kJumpInputDuty, config::kJumpPeriods);
+    if (!started) {
+      sendJumpResult(frame.seq, wire::JumpResult::Interrupted);
       return;
     }
     gameSeq_ = frame.seq;
-    gameDirection_ = int8_t(direction) - 1;
+    jumpMotor_ = motor;
+    jumpStartedAt_ = millis();
     gamePending_ = true;
     showControls_ = true;
   }
@@ -288,7 +309,7 @@ class Controller {
       return;
     }
     if (!uart_.link.online(now)) return;
-    if (frame.kind == Kind::GameBurst) startGameBurst(frame, now);
+    if (frame.kind == Kind::TimedJump) startJump(frame, now);
     else if (frame.kind == Kind::ButtonArm) armButton(now);
     else if (frame.kind == Kind::P1Button) receiveButton(now, frame.data[0]);
     else if (frame.kind == Kind::PlayerPanel) {
@@ -329,7 +350,7 @@ class Controller {
       const uint8_t body[wire::kStatusSize] = {
           uint8_t(diag_.oled.bus()), uint8_t(diag_.oled.display()), uint8_t(diag_.leds.verdict()),
           uint8_t(trial_.verdict(0)), uint8_t(trial_.verdict(1)),
-          uint8_t(buttonArmed() ? 3 : state == State::Fault ? 2 : trial_.lockReason() ? 0 : 1), diag_.leds.appliedMask(), uint8_t(buttonActive() ? activeDuty_ : 0)};
+          uint8_t(buttonArmed() ? 3 : state == State::Fault ? 2 : !board::kBench.enablePinsWired ? 4 : trial_.lockReason() ? 0 : 1), diag_.leds.appliedMask(), uint8_t(buttonActive() ? activeDuty_ : 0)};
       if ((memcmp(body, lastReport_, sizeof(body)) != 0 || elapsed(now, sendAt_) >= config::kStatusPeriodMs) &&
           uart_.link.send(Kind::Status, body, sizeof(body))) {
         memcpy(lastReport_, body, sizeof(body));
@@ -428,7 +449,8 @@ class Controller {
   wire::PlayerPanel panel_;
   bool gamePending_ = false;
   uint16_t gameSeq_ = 0;
-  int8_t gameDirection_ = 0;
+  uint8_t jumpMotor_ = 0;
+  uint32_t jumpStartedAt_ = 0;
   PulseOutput buttonDrive_;
   ButtonDriveState buttonDriveState_ = ButtonDriveState::Disarmed;
   uint32_t buttonStarted_ = 0, buttonOffAt_ = 0, buttonRxAt_ = 0;

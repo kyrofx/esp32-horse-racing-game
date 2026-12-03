@@ -32,7 +32,8 @@ class MotorTrial {
   void invalidateSamples();
   void tick(uint32_t now, bool permitted);
   void stop(uint32_t now, const char* reason);
-  bool finishGameBurst(int8_t expectedSign);
+  bool cooldownComplete(uint32_t now) const { return elapsed(now, offAt_) >= config::kMinMotorOffMs; }
+  void noteDriveOff(uint32_t now) { offAt_ = now; }
   bool recordObservation(uint32_t now, bool ok);
   bool clearFault();
 

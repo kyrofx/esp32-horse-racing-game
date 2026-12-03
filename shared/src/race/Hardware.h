@@ -15,6 +15,7 @@ class PulseOutput {
   void off();
 
  private:
+  uint8_t pin_ = 0;
   rmt_channel_t channel_ = RMT_CHANNEL_0;
   bool ready_ = false;
 };

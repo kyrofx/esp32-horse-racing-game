@@ -1,6 +1,6 @@
 # ESP32 horse racing: Test Mode
 
-`nodemcu/` and `nano/` are separate PlatformIO projects. Both use `shared/` for the Arduino C++ diagnostics, UART protocol, and motor interlocks. The standalone menu includes racing, track calibration and hardware diagnostics. Sensor-validated motor trials require explicit bench configuration.
+`nodemcu/` and `nano/` are separate PlatformIO projects. Both use `shared/` for the Arduino C++ diagnostics, UART protocol, and motor interlocks. The standalone menu includes fixed-jump racing, jump-count setup and hardware diagnostics. Sensor-validated motor trials require explicit bench configuration.
 
 ## Wire the controllers
 
@@ -66,16 +66,16 @@ The P1 OLED opens the main menu. The P2 OLED follows the selected mode and shows
 
 | P2 button | Mode |
 | --- | --- |
-| 1 | **Play** shows both horses and each player's target button. Put both horses at their saved starts and tap P2 button 1 to start. Press the button for the lit LED to earn one short forward burst. The first horse to reach its finish wins. Tap and release P2 button 4 when it is the target to distinguish it from the hold-to-exit gesture. |
+| 1 | **Play** shows both horses and each player's target button. Place both horses at their starts by hand and tap P2 button 1 to start. Press the button for the lit LED to earn one short forward jump. The first player to complete their saved jump count wins. Tap and release P2 button 4 when it is the target to distinguish it from the hold-to-exit gesture. |
 | 2 | **Debug** shows live button numbers, both distance readings or sensor errors, UART health, and motor faults. |
-| 3 | **Set** opens button numbers (1), LED assignments (2), track capture (3), and jog (4). |
+| 3 | **Set** opens button numbers (1), LED assignments (2), teach jump count (3), and jog (4). |
 | 4 | **Misc** opens the OLED and LED test (1) or the existing P1 PWM bench test (2). |
 
-**Set → Track.** Place the horse at the desired position and wait for a stable reading. Tap P2 button 1 for P1 start, 2 for P1 finish, 3 for P2 start, and 4 for P2 finish. Captures save immediately. Each lane needs 40 mm or more between its endpoints. Leave enough travel past the finish for one burst and coasting.
+**Set → Teach.** Tap P2 button 1 or 2 to select a lane and start its count at zero. Place that horse at its physical start. Tap P1 button 1 once to request permission. Then tap it once per jump, waiting for the motor between taps. At the desired finish, tap P2 button 3 to save that lane’s count (1–99). Repeat for the other lane. Selecting a lane again resets only the working count. Previously saved counts persist until you save replacements.
 
-**Set → Jog.** Select lane 1 or 2 with the corresponding P2 button. Tap P1 button 1 to jog forward or P1 button 2 to jog backward. The first tap grants motion permission and displays `PRESS AGAIN TO JOG`. A fresh tap requests one sensor-checked burst. Jog is optional when you can place the horse by hand.
+**Set → Jog.** Choose the lane with P2 button 1 or 2. Tap P1 button 1 to jog forward or P1 button 2 to jog backward. The first tap grants motion permission. Subsequent taps request the same short burst used in Play. Jog leaves the saved counts alone.
 
-Play and Jog share the sensor-validated enable-pin motor path below. They need a configured Nano motor setup and live distance readings. One motor moves at a time with a shared off interval. A sensor fault, loss of the live link, or movement away from the finish aborts the race. Return the horses to their starts before racing again.
+Play, Teach and Jog run without ultrasonic sensors. With ENA/ENB jumpered HIGH they use 125 ms bursts at 25% input duty. The configured enable-pin build uses the standard short enable-PWM burst. Both share a 1.5 s motor off interval. The game counts completed electrical drive commands, so a stalled horse can still score a jump. Calibrate with room before the mechanical stop, use the same supply and load when racing, and place both horses back at the start by hand before each race. The optional sonar and sensor-checked serial tests are still available. Update both boards together for UART protocol v5.
 
 ## Run the unpowered diagnostics
 
